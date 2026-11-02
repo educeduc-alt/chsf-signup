@@ -747,10 +747,26 @@ function openReg(actId, actTitle, d, t){
 async function submitReg(){
   const name = document.getElementById('reg-name').value.trim();
   if(!name){ toast('請填寫姓名'); return; }
+  const saveBtn = document.querySelector('#reg-form-view .btn-full');
+  if(saveBtn&&saveBtn.disabled) return;
+  if(saveBtn) saveBtn.disabled=true;
   const act = acts.find(a=>a.id===selActId)||{};
   const now = new Date();
   const ts = `${now.getMonth()+1}/${now.getDate()} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
   const sessKey = selActId+'||'+selDate+'||'+selTime;
+
+  // 同一姓名不可重複報名同一場次（同時檢查目前畫面與雲端資料）。
+  const localDuplicate = regs.some(r=>r.sess_key===sessKey&&String(r.name||'').trim()===name);
+  if(localDuplicate){ if(saveBtn) saveBtn.disabled=false; toast('此姓名已報名本場次，請勿重複報名'); return; }
+  try{
+    const dupRes=await fetch(`${CFG.url}/rest/v1/regs?select=id&sess_key=eq.${encodeURIComponent(sessKey)}&name=eq.${encodeURIComponent(name)}&limit=1`,{headers:sbH()});
+    if(!dupRes.ok) throw new Error(await dupRes.text());
+    if((await dupRes.json()).length){ if(saveBtn) saveBtn.disabled=false; toast('此姓名已報名本場次，請勿重複報名'); return; }
+  }catch(e){
+    if(saveBtn) saveBtn.disabled=false;
+    toast('暫時無法確認是否重複報名，請稍後再試');
+    return;
+  }
 
   // ── 名額檢查：每場限 4 人，第 5 人起跳出提醒 ──
   const QUOTA = 4;
@@ -768,34 +784,14 @@ async function submitReg(){
 ` +
       `商量好了嗎？確定要繼續報名？`
     );
-    if(!confirmed) return;
+    if(!confirmed){ if(saveBtn) saveBtn.disabled=false; return; }
   }
 
   const reg = { act_id:selActId, sess_key:sessKey, name, reg_time:ts };
-  const saveBtn = document.querySelector('#reg-form-view .btn-full');
-  if(saveBtn) saveBtn.disabled = true;
   document.getElementById('reg-saving').style.display='flex';
   try{
     const posted = await sbPostReturn('regs', reg);
     regs.push(posted||reg);
-
-    // 同步寫入 hist 參加記錄
-    try{
-      const histRes = await fetch(`${CFG.url}/rest/v1/history`,{
-        method:'POST',
-        headers:{...sbH(),'Prefer':'return=minimal'},
-        body:JSON.stringify({
-          act_id: selActId,
-          act_title: act.title||selActId,
-          act_org: act.org||'',
-          sess_date: selDate,
-          sess_time: selTime,
-          name,
-          reg_time: ts
-        })
-      });
-      if(!histRes.ok) console.warn('hist 寫入失敗:', await histRes.text());
-    }catch(e){ console.warn('hist 寫入失敗:', e); }
 
     document.getElementById('reg-saving').style.display='none';
     if(saveBtn) saveBtn.disabled = false;
@@ -863,10 +859,18 @@ async function renderHist(){
   try{
     const res = await fetch(`${CFG.url}/rest/v1/history?order=created_at.desc`,{headers:sbH()});
     if(!res.ok) throw new Error(await res.text());
-    const hist = await res.json();
+    const histRaw = await res.json();
+    // 舊資料可能曾在報名及結案時各寫入一次；顯示與匯出時合併同一人同一場次。
+    const seenHist = new Set();
+    const hist = histRaw.filter(h=>{
+      const key=[h.act_id,h.sess_date,h.sess_time,String(h.name||'').trim()].join('||');
+      if(seenHist.has(key)) return false;
+      seenHist.add(key);
+      return true;
+    });
     _histData = hist;
     if(!hist.length){
-      wrap.innerHTML='<div style="text-align:center;padding:28px;color:var(--ink3);font-size:13px">尚無參加記錄<br><small style="font-size:11px">前台報名後會自動記錄於此</small></div>';
+      wrap.innerHTML='<div style="text-align:center;padding:28px;color:var(--ink3);font-size:13px">尚無參加記錄<br><small style="font-size:11px">產生公文並完成場次結案後會記錄於此</small></div>';
       return;
     }
     exportBtn.style.display='flex';
@@ -1252,29 +1256,47 @@ function renderAdmActs(){
   }).join('');
 }
 function toggleAct(id){ document.getElementById('aab_'+id).classList.toggle('on'); }
+
+async function archiveRegsToHistory(act,regList){
+  if(!regList.length) return 0;
+  const existingRes=await fetch(`${CFG.url}/rest/v1/history?select=act_id,sess_date,sess_time,name&act_id=eq.${encodeURIComponent(act.id)}`,{headers:sbH()});
+  if(!existingRes.ok) throw new Error(await existingRes.text());
+  const existing=await existingRes.json();
+  const keys=new Set(existing.map(h=>[h.act_id,h.sess_date,h.sess_time,String(h.name||'').trim()].join('||')));
+  const rows=[];
+  for(const r of regList){
+    const p=String(r.sess_key||'').split('||');
+    const row={
+      act_id:act.id,
+      act_title:act.title||act.id,
+      act_org:act.org||'',
+      sess_date:p[1]||'',
+      sess_time:p[2]||'',
+      name:String(r.name||'').trim(),
+      reg_time:r.reg_time
+    };
+    const key=[row.act_id,row.sess_date,row.sess_time,row.name].join('||');
+    if(!keys.has(key)){
+      keys.add(key);
+      rows.push(row);
+    }
+  }
+  if(!rows.length) return 0;
+  const res=await fetch(`${CFG.url}/rest/v1/history`,{
+    method:'POST',
+    headers:{...sbH(),'Prefer':'return=minimal'},
+    body:JSON.stringify(rows)
+  });
+  if(!res.ok) throw new Error(await res.text());
+  return rows.length;
+}
+
 async function deleteAct(id){
   if(!confirm('確定刪除此活動？報名資料將存入參加記錄後移除。')) return;
   try{
-    // 備份報名資料到 hist 資料表
     const act = acts.find(a=>a.id===id)||{};
     const actRegs = regs.filter(r=>r.act_id===id);
-    for(const r of actRegs){
-      const p = r.sess_key.split('||');
-      const res = await fetch(`${CFG.url}/rest/v1/history`,{
-        method:'POST',
-        headers:{...sbH(),'Prefer':'return=minimal'},
-        body:JSON.stringify({
-          act_id: id,
-          act_title: act.title||id,
-          act_org: act.org||'',
-          sess_date: p[1]||'',
-          sess_time: p[2]||'',
-          name: r.name,
-          reg_time: r.reg_time
-        })
-      });
-      if(!res.ok){ const err=await res.text(); throw new Error(err); }
-    }
+    await archiveRegsToHistory(act,actRegs);
     await sbDel('acts','id=eq.'+id);
     await sbDel('regs','act_id=eq.'+id);
     acts=acts.filter(a=>a.id!==id); regs=regs.filter(r=>r.act_id!==id);
@@ -1540,29 +1562,46 @@ async function saveGeneratedDoc(act,scope,sessFilter,doc,badge){
   }
 }
 
-async function hidePublicSessions(act,sessFilter){
+async function finalizeSessions(act,sessFilter){
   const previousDates=Array.isArray(act.dates)?[...act.dates]:[];
   const remainingDates=sessFilter
     ? previousDates.filter(dt=>`${act.id}||${dt.d}||${dt.t}`!==sessFilter)
     : [];
   const hiddenCount=previousDates.length-remainingDates.length;
-  if(!hiddenCount) return 0;
-  act.dates=remainingDates;
+  const targetRegs=regs.filter(r=>r.act_id===act.id&&(!sessFilter||r.sess_key===sessFilter));
+  if(!hiddenCount&&!targetRegs.length) return {hiddenCount:0,removedRegs:0};
   try{
+    // 先將報名者去重歸檔，確認成功後才清除活動場次與報名名單。
+    await archiveRegsToHistory(act,targetRegs);
+
+    if(targetRegs.length){
+      const regQuery=sessFilter
+        ? `sess_key=eq.${encodeURIComponent(sessFilter)}`
+        : `act_id=eq.${encodeURIComponent(act.id)}`;
+      await sbDel('regs',regQuery);
+    }
+
+    act.dates=remainingDates;
     const res=await fetch(`${CFG.url}/rest/v1/acts?id=eq.${encodeURIComponent(act.id)}`,{
       method:'PATCH',
       headers:{...sbH(),'Prefer':'return=minimal'},
       body:JSON.stringify({data:act})
     });
     if(!res.ok) throw new Error(await res.text());
+    regs=regs.filter(r=>!(r.act_id===act.id&&(!sessFilter||r.sess_key===sessFilter)));
     renderPublic();
     renderAdmActs();
+    renderRegTable();
     updateDocSess();
-    return hiddenCount;
+    return {hiddenCount,removedRegs:targetRegs.length};
   }catch(e){
     act.dates=previousDates;
-    console.warn('前台場次隱藏失敗:',e);
-    return -1;
+    try{ regs=await sbGet('regs'); }catch(_e){}
+    renderPublic();
+    renderAdmActs();
+    renderRegTable();
+    console.warn('場次結案清除失敗:',e);
+    return false;
   }
 }
 
@@ -1646,13 +1685,13 @@ async function genDoc(scope){
     toast('公文已產生，但尚未確認保存成功；前台場次已保留');
     return;
   }
-  const hiddenCount=await hidePublicSessions(act,sessFilter);
-  if(hiddenCount<0){
-    toast('✓ 已確認公文保存成功，但前台場次隱藏失敗');
-  }else if(hiddenCount===0){
-    toast('✓ 已確認公文保存成功；前台已無此場次');
+  const finalized=await finalizeSessions(act,sessFilter);
+  if(!finalized){
+    toast('✓ 公文已保存，但場次或報名名單清除失敗');
+  }else if(finalized.hiddenCount===0&&finalized.removedRegs===0){
+    toast('✓ 已確認公文保存成功；此場次先前已完成清除');
   }else{
-    toast(`✓ 已確認公文保存成功，前台已隱藏 ${hiddenCount} 個場次`);
+    toast(`✓ 公文已保存，已清除 ${finalized.hiddenCount} 個場次及 ${finalized.removedRegs} 筆報名`);
   }
 }
 function cpDoc(withMsg){
