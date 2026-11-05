@@ -1514,7 +1514,15 @@ function renderSavedDocs(act){
     copyBtn.style.cssText='font-size:11px;padding:4px 10px;flex-shrink:0';
     copyBtn.textContent='複製全文';
     copyBtn.onclick=()=>navigator.clipboard.writeText(item.content||'').then(()=>toast('公文全文已複製到剪貼簿'));
-    head.append(info,copyBtn);
+    const deleteBtn=document.createElement('button');
+    deleteBtn.className='btn btn-danger';
+    deleteBtn.style.cssText='font-size:11px;padding:4px 10px;flex-shrink:0';
+    deleteBtn.textContent='刪除';
+    deleteBtn.onclick=()=>deleteSavedDoc(act.id,item.id);
+    const actions=document.createElement('div');
+    actions.style.cssText='display:flex;align-items:center;gap:6px;flex-shrink:0';
+    actions.append(copyBtn,deleteBtn);
+    head.append(info,actions);
 
     const body=document.createElement('div');
     body.style.cssText='padding:12px 14px;font-size:12px;line-height:1.8;white-space:pre-wrap;font-family:\'Noto Serif TC\',serif;color:var(--ink2);max-height:150px;overflow:auto';
@@ -1522,6 +1530,39 @@ function renderSavedDocs(act){
     card.append(head,body);
     wrap.appendChild(card);
   });
+}
+
+async function deleteSavedDoc(actId,docId){
+  const act=acts.find(a=>a.id===actId);
+  if(!act) return;
+  const docs=Array.isArray(act.doc_history)?act.doc_history:[];
+  const target=docs.find(item=>item.id===docId);
+  if(!target) return;
+  const typeLabel=target.type==='attend'?'有人參加公文':'無人參加公文';
+  if(!confirm(`確定刪除這筆「${typeLabel}」？此操作無法復原。`)) return;
+  const previous=[...docs];
+  act.doc_history=docs.filter(item=>item.id!==docId);
+  try{
+    const res=await fetch(`${CFG.url}/rest/v1/acts?id=eq.${encodeURIComponent(act.id)}`,{
+      method:'PATCH',
+      headers:{...sbH(),'Prefer':'return=minimal'},
+      body:JSON.stringify({data:act})
+    });
+    if(!res.ok) throw new Error(await res.text());
+    const verifyRes=await fetch(`${CFG.url}/rest/v1/acts?select=data&id=eq.${encodeURIComponent(act.id)}&limit=1`,{headers:sbH()});
+    if(!verifyRes.ok) throw new Error(await verifyRes.text());
+    const rows=await verifyRes.json();
+    const savedDocs=Array.isArray(rows[0]&&rows[0].data&&rows[0].data.doc_history)?rows[0].data.doc_history:[];
+    if(savedDocs.some(item=>item.id===docId)) throw new Error('雲端仍存在此公文紀錄');
+    act.doc_history=savedDocs;
+    renderSavedDocs(act);
+    toast('✓ 已刪除保存的公文');
+  }catch(e){
+    act.doc_history=previous;
+    renderSavedDocs(act);
+    console.warn('刪除保存公文失敗:',e);
+    toast('刪除失敗，公文紀錄已保留');
+  }
 }
 
 async function saveGeneratedDoc(act,scope,sessFilter,doc,badge){
@@ -1608,8 +1649,26 @@ async function finalizeSessions(act,sessFilter){
 async function genDoc(scope){
   const actId=document.getElementById('doc-act').value;
   if(!actId){ toast('請選擇活動'); return; }
+  // 每次產生前重新取得雲端最新報名資料，避免使用過期名單判斷錯誤。
+  try{
+    regs=await sbGet('regs');
+    renderAdmActs();
+    renderRegTable();
+  }catch(e){
+    toast('無法取得最新報名名單，已停止產生公文');
+    return;
+  }
   const act=acts.find(a=>a.id===actId)||{};
   const sessFilter=document.getElementById('doc-sess').value;
+  const currentRegs=regs.filter(r=>r.act_id===actId&&(!sessFilter||r.sess_key===sessFilter));
+  if(scope==='attend'&&!currentRegs.length){
+    toast('此場次目前無人報名，請使用「無人參加」格式');
+    return;
+  }
+  if(scope==='decline'&&currentRegs.length){
+    toast(`此場次已有 ${currentRegs.length} 人報名，不能產生「無人參加」公文`);
+    return;
+  }
   const sOrg=document.getElementById('doc-org').value.trim()||'○○機關';
   const sP=document.getElementById('doc-person').value.trim()||'○○○';
   const sT=document.getElementById('doc-jobtitle').value.trim()||'承辦人';
@@ -1621,9 +1680,7 @@ async function genDoc(scope){
 
   if(scope==='attend'){
     // ── 有人參加 ──
-    let list=regs.filter(r=>r.act_id===actId);
-    if(sessFilter) list=list.filter(r=>r.sess_key===sessFilter);
-    if(!list.length){ toast('此條件尚無報名資料，請改用「無人參加」格式'); return; }
+    const list=currentRegs;
 
     // 所有場次日期（去重）
     const allDates = [...new Set(list.map(r=>r.sess_key.split('||')[1]))];
@@ -1719,3 +1776,4 @@ boot();
 </div>
 </body>
 </html>
+
