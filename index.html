@@ -412,6 +412,7 @@ body{font-family:'Noto Sans TC',sans-serif;background:var(--bg);color:var(--ink)
           <label>開放場次 <span class="req">*</span>（每行一筆；地點留空則使用活動主地點）</label>
           <div class="date-rows" id="date-rows">
             <div class="date-row" style="flex-wrap:wrap;gap:6px">
+              <input class="dr-n" placeholder="研習名稱（選填，多場不同研習時填）" style="flex:2;min-width:200px"/>
               <input class="dr-d" placeholder="日期 例：113/05/14（二）" style="flex:1.5;min-width:140px"/>
               <input class="dr-t" placeholder="時段 例：09:00–12:00" style="flex:1;min-width:100px"/>
               <input class="dr-p" placeholder="場次地點（選填）" style="flex:2;min-width:160px"/>
@@ -433,6 +434,13 @@ body{font-family:'Noto Sans TC',sans-serif;background:var(--bg);color:var(--ink)
         <div class="acard-hd">
           <div class="acard-title">已發布的活動</div>
           <button class="btn btn-danger" style="font-size:12px;padding:4px 10px" onclick="clearAllActs()">清除全部</button>
+        </div>
+        <div id="merge-bar" style="display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;margin-bottom:12px;border-radius:9px;background:var(--blue-lt);font-size:12px;color:var(--ink2)">
+          <span id="merge-hint">同一份公文的多場研習，可勾選後合併成一個活動（各場次保留原研習名稱，回文時一次產生）</span>
+          <span style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn btn-g" style="font-size:11px;padding:4px 10px" onclick="selectSameOrg()">勾選同單位活動</button>
+            <button class="btn btn-p" id="merge-btn" style="font-size:11px;padding:4px 10px" onclick="mergeSelectedActs()" disabled>合併勾選的活動</button>
+          </span>
         </div>
         <div id="adm-act-list">
           <div style="text-align:center;padding:24px;color:var(--ink3);font-size:13px">尚無活動</div>
@@ -598,10 +606,34 @@ function saveSetup(){
 /* ══════════════════════════════════════════
    PUBLIC RENDER
 ══════════════════════════════════════════ */
+/* ══════════════════════════════════════════
+   ACTIVITY HELPERS（封存／多場研習）
+══════════════════════════════════════════ */
+// 已封存：產生回文後所有場次都已結案，或手動封存
+function isArchived(a){ return !!(a&&(a.archived||(Array.isArray(a.dates)&&a.dates.length===0))); }
+function liveActs(){ return acts.filter(a=>!isArchived(a)); }
+function liveRegs(){ const ids=new Set(liveActs().map(a=>a.id)); return regs.filter(r=>ids.has(r.act_id)); }
+function sessOf(act,d,t){ return [...(act.dates||[]),...(act.done_dates||[])].find(x=>x.d===d&&x.t===t); }
+// 場次的研習名稱（合併活動時每場各自的研習名稱），沒有則用活動名稱
+function sessName(act,d,t){ const s=sessOf(act||{},d,t); return (s&&s.n)||''; }
+function sessTitle(act,d,t){ return sessName(act,d,t)||(act&&act.title)||''; }
+function strHash(s){ let h=0; for(const c of String(s)) h=(h*31+c.codePointAt(0))>>>0; return h.toString(36); }
+function fmtTitle(raw){
+  raw=raw||'○○研習';
+  const m=raw.match(/【[^】]+】/); const code=m?m[0]:'';
+  const body=raw.replace(/【[^】]+】/g,'').trim();
+  return code?`${code}「${body}」`:`「${body}」`;
+}
+function dateSortKey(dt){
+  const m=String(dt.d||'').replace(/^【[^】]+】/,'').match(/(\d{2,4})\s*[\/\.年]\s*(\d{1,2})\s*[\/\.月]\s*(\d{1,2})/);
+  const k=m?[m[1].padStart(4,'0'),m[2].padStart(2,'0'),m[3].padStart(2,'0')].join(''):'99999999';
+  return k+String(dt.t||'');
+}
+
 function renderPublic(){
   const empty = document.getElementById('pub-empty');
   const list  = document.getElementById('pub-act-list');
-  const publicActs = acts.filter(a=>Array.isArray(a.dates)&&a.dates.length>0);
+  const publicActs = acts.filter(a=>!isArchived(a)&&Array.isArray(a.dates)&&a.dates.length>0);
   if(!publicActs.length){ empty.style.display='block'; list.style.display='none'; return; }
   empty.style.display='none'; list.style.display='flex';
 
@@ -620,6 +652,10 @@ function renderPublic(){
       // 一般摘要行
       return `<div class="apc-pt">${p}</div>`;
     }).join('')}</div>` : '';
+    // 合併活動：各場研習內容預設收合，避免卡片過長
+    const ptsBlock = (ptsHtml && a.merged_from)
+      ? `<details style="margin-top:2px"><summary style="cursor:pointer;font-size:12px;color:rgba(255,255,255,.85);list-style:revert">查看各場研習內容（${a.dates.length} 場）</summary>${ptsHtml}</details>`
+      : ptsHtml;
     const sessHtml = a.dates.map(dt => {
       const sk = a.id+'||'+dt.d+'||'+dt.t;
       const sessRegs = regs.filter(r=>r.sess_key===sk);
@@ -633,6 +669,7 @@ function renderPublic(){
         </div>` : '';
       const sessPlace = dt.p || a.place || '';
       return `<button class="sess-btn" onclick="openReg('${esc(a.id)}','${esc(a.title)}','${esc(dt.d)}','${esc(dt.t)}')">
+        ${dt.n?`<div style="font-size:11.5px;font-weight:600;color:#1e40af;margin-bottom:4px;text-align:left;line-height:1.4">${dt.n}</div>`:''}
         <div class="sd" style="color:#111;font-weight:600">${dt.d}</div>
         <div class="st" style="color:#333">${dt.t}</div>
         ${sessPlace?`<div style="font-size:11px;color:#555;margin-top:3px;display:flex;align-items:flex-start;gap:4px;text-align:left"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;margin-top:1px"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg><span>${sessPlace}</span></div>`:''}
@@ -666,7 +703,7 @@ function renderPublic(){
           ${a.hours?`<span style="display:inline-flex;align-items:center;gap:5px;background:rgba(255,255,255,.15);color:rgba(255,255,255,.9);font-size:12px;font-weight:500;padding:4px 10px;border-radius:99px"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>${a.hours}</span>`:''}
           ${(a.speaker)?`<span style="display:inline-flex;align-items:center;gap:5px;background:rgba(255,255,255,.15);color:rgba(255,255,255,.9);font-size:12px;font-weight:500;padding:4px 10px;border-radius:99px"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>${a.speaker}${a.speakerTitle?' ／ '+a.speakerTitle:''}</span>`:''}
         </div>
-        ${ptsHtml}
+        ${ptsBlock}
 
       </div>
       <div class="apc-body">
@@ -733,7 +770,8 @@ function pickName(name){
 
 function openReg(actId, actTitle, d, t){
   selActId=actId; selDate=d; selTime=t;
-  document.getElementById('reg-act-name').textContent = actTitle;
+  const _act = acts.find(a=>a.id===actId);
+  document.getElementById('reg-act-name').textContent = sessName(_act,d,t) || actTitle;
   document.getElementById('reg-sess-info').textContent = d+'　'+t;
   document.getElementById('reg-name').value = '';
   document.querySelectorAll('.name-chip').forEach(b=>b.classList.remove('selected'));
@@ -1128,7 +1166,7 @@ function parseAndFill(){
       div.className='date-row';
       // 若日期含「至」，顯示完整跨天範圍
       div.style.cssText='flex-wrap:wrap;gap:6px';
-      div.innerHTML=`<input class="dr-d" value="${dt.d}" placeholder="日期" style="flex:1.5;min-width:140px"/><input class="dr-t" value="${dt.t}" placeholder="時段" style="flex:1;min-width:100px"/><input class="dr-p" value="${dt.p||''}" placeholder="場次地點（選填）" style="flex:2;min-width:160px"/><button class="del-btn" onclick="removeDateRow(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>`;
+      div.innerHTML=`<input class="dr-n" value="${dt.n||''}" placeholder="研習名稱（選填，多場不同研習時填）" style="flex:2;min-width:200px"/><input class="dr-d" value="${dt.d}" placeholder="日期" style="flex:1.5;min-width:140px"/><input class="dr-t" value="${dt.t}" placeholder="時段" style="flex:1;min-width:100px"/><input class="dr-p" value="${dt.p||''}" placeholder="場次地點（選填）" style="flex:2;min-width:160px"/><button class="del-btn" onclick="removeDateRow(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>`;
       rows.appendChild(div);
     });
   }
@@ -1156,7 +1194,7 @@ function addDateRow(){
   const div = document.createElement('div');
   div.className='date-row';
   div.style.cssText='flex-wrap:wrap;gap:6px';
-  div.innerHTML=`<input class="dr-d" placeholder="日期 例：113/05/14（二）" style="flex:1.5;min-width:140px"/><input class="dr-t" placeholder="時段 例：09:00–12:00" style="flex:1;min-width:100px"/><input class="dr-p" placeholder="場次地點（選填）" style="flex:2;min-width:160px"/><button class="del-btn" onclick="removeDateRow(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>`;
+  div.innerHTML=`<input class="dr-n" placeholder="研習名稱（選填，多場不同研習時填）" style="flex:2;min-width:200px"/><input class="dr-d" placeholder="日期 例：113/05/14（二）" style="flex:1.5;min-width:140px"/><input class="dr-t" placeholder="時段 例：09:00–12:00" style="flex:1;min-width:100px"/><input class="dr-p" placeholder="場次地點（選填）" style="flex:2;min-width:160px"/><button class="del-btn" onclick="removeDateRow(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>`;
   rows.appendChild(div);
 }
 function removeDateRow(btn){
@@ -1175,7 +1213,11 @@ async function addActivity(){
     const d = row.querySelector('.dr-d').value.trim();
     const t = row.querySelector('.dr-t').value.trim();
     const p = row.querySelector('.dr-p')?.value.trim()||'';
-    if(d&&t) dates.push({d,t,p});
+    const n = row.querySelector('.dr-n')?.value.trim()||'';
+    if(d&&t){
+      if(dates.some(x=>x.d===d&&x.t===t)){ toast(`場次「${d} ${t}」重複，請調整時段`); return; }
+      dates.push(n?{d,t,p,n}:{d,t,p});
+    }
   }
   if(!dates.length){ toast('請至少填寫一個場次'); return; }
 
@@ -1202,7 +1244,7 @@ async function addActivity(){
     acts.push(data);
     // Clear form
     ['act-name','act-org','act-ref','act-deadline','act-place','act-hours','act-pts','act-tags','act-speurl','act-speaker','act-speaker-title'].forEach(id=>document.getElementById(id).value='');
-    document.getElementById('date-rows').innerHTML=`<div class="date-row"><input class="dr-d" placeholder="日期 例：113/05/14（二）" style="flex:1.5"/><input class="dr-t" placeholder="時段 例：09:00–12:00" style="flex:1"/><button class="del-btn" onclick="removeDateRow(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button></div>`;
+    document.getElementById('date-rows').innerHTML=`<div class="date-row" style="flex-wrap:wrap;gap:6px"><input class="dr-n" placeholder="研習名稱（選填，多場不同研習時填）" style="flex:2;min-width:200px"/><input class="dr-d" placeholder="日期 例：113/05/14（二）" style="flex:1.5"/><input class="dr-t" placeholder="時段 例：09:00–12:00" style="flex:1"/><button class="del-btn" onclick="removeDateRow(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button></div>`;
     renderAdmActs(); renderPublic(); populateDocSelects();
     toast('✓ 活動已發布！');
   }catch(e){ toast('發布失敗：'+e.message); }
@@ -1210,8 +1252,11 @@ async function addActivity(){
 
 function renderAdmActs(){
   const el = document.getElementById('adm-act-list');
-  if(!acts.length){ el.innerHTML='<div style="text-align:center;padding:24px;color:var(--ink3);font-size:13px">尚無活動</div>'; return; }
-  el.innerHTML = acts.map(a => {
+  const list = liveActs();
+  const mergeBar = document.getElementById('merge-bar');
+  if(mergeBar) mergeBar.style.display = list.length>1 ? 'flex' : 'none';
+  if(!list.length){ el.innerHTML='<div style="text-align:center;padding:24px;color:var(--ink3);font-size:13px">尚無活動</div>'; return; }
+  el.innerHTML = list.map(a => {
     const total = a.dates.reduce((s,dt)=>s+regs.filter(r=>r.sess_key===a.id+'||'+dt.d+'||'+dt.t).length, 0);
     const speakerRow = (a.speaker||a.speakerTitle) ?
       `<div style="font-size:12px;color:var(--ink2);padding:7px 12px;border-radius:7px;background:var(--line2);margin-bottom:8px;display:flex;align-items:center;gap:6px">
@@ -1221,7 +1266,7 @@ function renderAdmActs(){
     const sessRows = a.dates.map(dt=>{
       const cnt = regs.filter(r=>r.sess_key===a.id+'||'+dt.d+'||'+dt.t).length;
       const sk = a.id+'||'+dt.d+'||'+dt.t;
-      return `<div class="sess-stat-row"><div><div class="ssr-d">${dt.d}</div><div class="ssr-t">${dt.t}</div></div><div style="display:flex;align-items:center;gap:8px"><div class="ssr-cnt">${cnt} 人</div>${cnt>0?`<button onclick="event.stopPropagation();clearSessRegs('${sk}')" title="清除此場次報名" style="background:none;border:1px solid var(--line);border-radius:5px;cursor:pointer;color:var(--ink3);padding:3px 7px;font-size:11px;font-family:'Noto Sans TC',sans-serif" onmouseover="this.style.color='var(--red)';this.style.borderColor='var(--red)'" onmouseout="this.style.color='var(--ink3)';this.style.borderColor='var(--line)'">清除報名</button>`:''}</div></div>`;
+      return `<div class="sess-stat-row"><div>${dt.n?`<div style="font-size:12px;font-weight:600;color:var(--blue);margin-bottom:2px">${dt.n}</div>`:''}<div class="ssr-d">${dt.d}</div><div class="ssr-t">${dt.t}</div></div><div style="display:flex;align-items:center;gap:8px"><div class="ssr-cnt">${cnt} 人</div>${cnt>0?`<button onclick="event.stopPropagation();clearSessRegs('${sk}')" title="清除此場次報名" style="background:none;border:1px solid var(--line);border-radius:5px;cursor:pointer;color:var(--ink3);padding:3px 7px;font-size:11px;font-family:'Noto Sans TC',sans-serif" onmouseover="this.style.color='var(--red)';this.style.borderColor='var(--red)'" onmouseout="this.style.color='var(--ink3)';this.style.borderColor='var(--line)'">清除報名</button>`:''}</div></div>`;
     }).join('');
     // 日期標籤：排序後取最早場次日期，去除【區域】前綴
     const admDateLabel = (()=>{
@@ -1237,15 +1282,18 @@ function renderAdmActs(){
 
     return `<div class="adm-act">
       <div class="adm-act-hd" onclick="toggleAct('${a.id}')">
-        <div>
+        <label onclick="event.stopPropagation()" title="勾選後可合併成同一個活動" style="display:flex;align-items:center;padding:4px;cursor:pointer;flex-shrink:0"><input type="checkbox" class="act-merge-cb" value="${a.id}" onchange="updateMergeBar()" style="width:16px;height:16px;cursor:pointer"/></label>
+        <div style="flex:1;min-width:0">
           <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
             ${admDateLabel?`<span style="font-size:11px;font-weight:600;color:var(--blue);background:var(--blue-lt);padding:2px 9px;border-radius:99px;white-space:nowrap;flex-shrink:0">${admDateLabel}</span>`:''}
+            ${a.dates.length>1?`<span style="font-size:11px;color:var(--ink3)">${a.dates.length} 場</span>`:''}
           </div>
           <div class="adm-act-title">${a.title}</div>
           <div class="adm-act-meta">${[a.org, a.place, a.hours?'研習時數：'+a.hours:''].filter(Boolean).join('  ·  ')}</div>
         </div>
         <div style="display:flex;align-items:center;gap:10px">
           <span class="bdg bdg-blue">${total} 人報名</span>
+          <button class="btn btn-g" style="font-size:11px;padding:3px 9px" title="報名資料存入參加記錄，活動移到後台封存" onclick="event.stopPropagation();archiveAct('${a.id}')">封存</button>
           <button class="btn btn-danger" style="font-size:11px;padding:3px 9px" onclick="event.stopPropagation();deleteAct('${a.id}')">刪除</button>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
         </div>
@@ -1259,16 +1307,18 @@ function toggleAct(id){ document.getElementById('aab_'+id).classList.toggle('on'
 
 async function archiveRegsToHistory(act,regList){
   if(!regList.length) return 0;
-  const existingRes=await fetch(`${CFG.url}/rest/v1/history?select=act_id,sess_date,sess_time,name&act_id=eq.${encodeURIComponent(act.id)}`,{headers:sbH()});
+  const existingRes=await fetch(`${CFG.url}/rest/v1/history?select=act_id,sess_date,sess_time,name&act_id=like.${encodeURIComponent(act.id)}*`,{headers:sbH()});
   if(!existingRes.ok) throw new Error(await existingRes.text());
   const existing=await existingRes.json();
   const keys=new Set(existing.map(h=>[h.act_id,h.sess_date,h.sess_time,String(h.name||'').trim()].join('||')));
   const rows=[];
   for(const r of regList){
     const p=String(r.sess_key||'').split('||');
+    const course=sessName(act,p[1]||'',p[2]||'');
     const row={
-      act_id:act.id,
-      act_title:act.title||act.id,
+      // 合併活動的每場研習在參加記錄中各自成一筆活動
+      act_id:course?`${act.id}__${strHash(course)}`:act.id,
+      act_title:course||act.title||act.id,
       act_org:act.org||'',
       sess_date:p[1]||'',
       sess_time:p[2]||'',
@@ -1291,6 +1341,91 @@ async function archiveRegsToHistory(act,regList){
   return rows.length;
 }
 
+async function archiveAct(id){
+  const act=acts.find(a=>a.id===id); if(!act) return;
+  const n=regs.filter(r=>r.act_id===id).length;
+  if(!confirm(`確定封存「${act.title}」？\n${n?`${n} 筆報名會存入參加記錄，`:''}活動會從報名頁面與報名名單移除，已保存的回文公文仍可在「產生回文公文」查看。`)) return;
+  const r=await finalizeSessions(act,'');
+  if(r===false){ toast('封存失敗，活動已保留'); return; }
+  if(!r.archived){
+    // 沒有場次也沒有報名時 finalize 不會寫入，直接標記封存
+    act.archived=true; act.archived_at=new Date().toISOString();
+    try{
+      const res=await fetch(`${CFG.url}/rest/v1/acts?id=eq.${encodeURIComponent(act.id)}`,{method:'PATCH',headers:{...sbH(),'Prefer':'return=minimal'},body:JSON.stringify({data:act})});
+      if(!res.ok) throw new Error(await res.text());
+    }catch(e){ delete act.archived; delete act.archived_at; toast('封存失敗：'+e.message); return; }
+  }
+  renderAdmActs(); renderPublic(); renderRegTable(); populateDocSelects();
+  toast('✓ 活動已封存到後台');
+}
+
+function updateMergeBar(){
+  const n=document.querySelectorAll('.act-merge-cb:checked').length;
+  const btn=document.getElementById('merge-btn');
+  if(btn){ btn.disabled=n<2; btn.textContent=n>=2?`合併勾選的 ${n} 個活動`:'合併勾選的活動'; }
+}
+function selectSameOrg(){
+  const list=liveActs();
+  const groups=new Map();
+  list.forEach(a=>{ const k=getOrganizerDisplay(a.org); if(!groups.has(k)) groups.set(k,[]); groups.get(k).push(a.id); });
+  const best=[...groups.values()].sort((x,y)=>y.length-x.length)[0]||[];
+  if(best.length<2){ toast('沒有同一單位的多個活動'); return; }
+  document.querySelectorAll('.act-merge-cb').forEach(cb=>cb.checked=best.includes(cb.value));
+  updateMergeBar();
+}
+async function mergeSelectedActs(){
+  const ids=[...document.querySelectorAll('.act-merge-cb:checked')].map(c=>c.value);
+  const list=ids.map(id=>acts.find(a=>a.id===id)).filter(Boolean);
+  if(list.length<2){ toast('請至少勾選兩個活動'); return; }
+  const dates=[]; const seen=new Set();
+  for(const a of list){
+    for(const dt of (a.dates||[])){
+      const k=dt.d+'||'+dt.t;
+      if(seen.has(k)){ toast(`「${dt.d} ${dt.t}」有兩個場次時間完全相同，無法合併`); return; }
+      seen.add(k);
+      dates.push({d:dt.d,t:dt.t,p:dt.p||a.place||'',n:dt.n||a.title});
+    }
+  }
+  dates.sort((x,y)=>dateSortKey(x).localeCompare(dateSortKey(y)));
+  const orgs=[...new Set(list.map(a=>getOrganizerDisplay(a.org)))];
+  const defTitle=`${orgs[0]}研習（共 ${dates.length} 場）`;
+  const title=prompt(`將合併 ${list.length} 個活動、共 ${dates.length} 個場次。\n各場次會保留原本的研習名稱，報名資料會一併移過去。\n\n合併後的活動名稱：`,defTitle);
+  if(title===null) return;
+  const places=[...new Set(list.map(a=>a.place).filter(Boolean))];
+  const hoursSet=[...new Set(list.map(a=>a.hours).filter(Boolean))];
+  const refs=[...new Set(list.map(a=>a.ref).filter(Boolean))];
+  const parseDl=s=>{ const m=String(s||'').match(/(\d{2,4})\D+(\d{1,2})\D+(\d{1,2})/); if(!m) return 0; const y=+m[1]+(+m[1]<1000?1911:0); return new Date(y,+m[2]-1,+m[3]).getTime(); };
+  const deadline=list.map(a=>a.deadline).filter(Boolean).sort((x,y)=>parseDl(y)-parseDl(x))[0]||'';
+  const pts=[]; list.forEach(a=>{ if(a.pts&&a.pts.length){ pts.push(`【${a.title}】`,...a.pts); } });
+  const id='act_'+Date.now();
+  const data={
+    id, title:title.trim()||defTitle, org:list[0].org, ref:refs.join('；'), deadline,
+    place: places.length===1?places[0]:'', hours: hoursSet.length===1?hoursSet[0]:'',
+    pts, tags:[...new Set(list.flatMap(a=>a.tags||[]))], dates,
+    speUrl:(list.find(a=>a.speUrl)||{}).speUrl||'', speaker:'', speakerTitle:'',
+    merged_from:list.map(a=>({id:a.id,title:a.title})),
+    doc_history:list.flatMap(a=>a.doc_history||[])
+  };
+  const btn=document.getElementById('merge-btn'); if(btn) btn.disabled=true;
+  try{
+    await sbPost('acts',{id,data});
+    // 報名資料改掛到合併後的活動
+    for(const r of regs.filter(r=>ids.includes(r.act_id))){
+      const p=r.sess_key.split('||');
+      const res=await fetch(`${CFG.url}/rest/v1/regs?id=eq.${r.id}`,{method:'PATCH',headers:{...sbH(),'Prefer':'return=minimal'},body:JSON.stringify({act_id:id,sess_key:`${id}||${p[1]}||${p[2]}`})});
+      if(!res.ok) throw new Error(await res.text());
+    }
+    for(const a of list) await sbDel('acts','id=eq.'+a.id);
+    acts=[data,...acts.filter(a=>!ids.includes(a.id))];
+    try{ regs=await sbGet('regs'); }catch(_e){}
+    renderAdmActs(); renderPublic(); renderRegTable(); populateDocSelects(); updateMergeBar();
+    toast(`✓ 已合併為「${data.title}」，共 ${dates.length} 場`);
+  }catch(e){
+    toast('合併失敗：'+e.message);
+    await loadData(); renderAdmActs(); renderPublic(); populateDocSelects();
+  }finally{ if(btn) btn.disabled=false; updateMergeBar(); }
+}
+
 async function deleteAct(id){
   if(!confirm('確定刪除此活動？報名資料將存入參加記錄後移除。')) return;
   try{
@@ -1304,11 +1439,12 @@ async function deleteAct(id){
   }catch(e){ toast('刪除失敗：'+e.message); }
 }
 async function clearAllActs(){
-  if(!confirm('確定清除所有活動與報名資料？')) return;
+  if(!confirm('確定清除所有「已發布」活動與其報名資料？（已封存的活動與公文會保留）')) return;
   try{
-    for(const a of acts) await sbDel('acts','id=eq.'+a.id);
-    await sbDel('regs','id=gt.0');
-    acts=[]; regs=[];
+    const live=liveActs();
+    for(const a of live){ await sbDel('regs','act_id=eq.'+a.id); await sbDel('acts','id=eq.'+a.id); }
+    const liveIds=new Set(live.map(a=>a.id));
+    acts=acts.filter(a=>!liveIds.has(a.id)); regs=regs.filter(r=>!liveIds.has(r.act_id));
     renderAdmActs(); renderPublic(); renderRegTable(); populateDocSelects(); toast('已清除所有資料');
   }catch(e){ toast('清除失敗'); }
 }
@@ -1323,12 +1459,16 @@ async function refreshRegs(){
   }catch(e){ toast('載入失敗'); }
 }
 function updateStats(){
-  document.getElementById('st-total').textContent = regs.length;
-  document.getElementById('st-acts').textContent  = acts.length;
-  document.getElementById('st-sess').textContent  = [...new Set(regs.map(r=>r.sess_key))].length;
+  const liveIds = new Set(liveActs().map(a=>a.id));
+  const lr = regs.filter(r=>liveIds.has(r.act_id));
+  document.getElementById('st-total').textContent = lr.length;
+  document.getElementById('st-acts').textContent  = liveIds.size;
+  document.getElementById('st-sess').textContent  = [...new Set(lr.map(r=>r.sess_key))].length;
 }
 function renderRegTable(){
   updateStats();
+  // 已封存或已刪除活動的報名不再顯示於報名名單
+  const regs = liveRegs();
   const tabs = document.getElementById('reg-tabs');
   const wrap = document.getElementById('reg-table-wrap');
   if(!regs.length){
@@ -1342,7 +1482,8 @@ function renderRegTable(){
     keys.map(k=>{
       const p=k.split('||'); const act=acts.find(a=>a.id===p[0])||{};
       const cnt=regs.filter(r=>r.sess_key===k).length;
-      const short=(act.title||p[0]).slice(0,8)+(act.title&&act.title.length>8?'…':'');
+      const tt=sessTitle(act,p[1],p[2])||p[0];
+      const short=tt.slice(0,8)+(tt.length>8?'…':'');
       const timeStr = p[2] ? ` ${p[2]}` : '';
       return `<button class="reg-tab${activeRegTab===k?' on':''}" onclick="setRegTab('${k}')">${short}<br><span style="font-size:10px;opacity:.75">${p[1]}${timeStr}</span> <span class="rc">${cnt}</span></button>`;
     }).join('');
@@ -1359,7 +1500,7 @@ function renderRegTable(){
       return `<tr>
         <td style="color:var(--ink3);font-size:12px">${i+1}</td>
         <td><div style="display:flex;align-items:center;gap:8px"><div class="av" style="background:${CS[ci]};color:${CT[ci]}">${r.name.slice(-2)}</div><span style="font-weight:500">${r.name}</span></div></td>
-        <td style="font-size:12px;color:var(--ink2)">${act.title||p[0]}</td>
+        <td style="font-size:12px;color:var(--ink2)">${sessTitle(act,p[1],p[2])||p[0]}</td>
         <td><span style="font-size:12px;color:var(--blue)">${p[1]||''}</span><br><span style="font-size:11px;color:var(--ink3)">${p[2]||''}</span></td>
         <td style="color:var(--ink3);font-size:12px">${r.reg_time}</td>
         <td><button onclick="deleteReg(${r.id})" title="刪除" style="background:none;border:none;cursor:pointer;color:var(--ink3);padding:4px;border-radius:5px;line-height:0" onmouseover="this.style.color='var(--red)';this.style.background='var(--red-lt)'" onmouseout="this.style.color='var(--ink3)';this.style.background='none'"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg></button></td>
@@ -1408,6 +1549,7 @@ async function deleteReg(id){
 async function autoCleanExpired(){
   const today = new Date();
   const toDelete = acts.filter(a=>{
+    if(isArchived(a)) return false;
     if(!a.deadline) return false;
     const raw = a.deadline.trim();
     const parts = raw.split('/');
@@ -1433,7 +1575,9 @@ async function autoCleanExpired(){
 ══════════════════════════════════════════ */
 function populateDocSelects(){
   const sel=document.getElementById('doc-act');
-  sel.innerHTML='<option value="">請選擇活動</option>'+acts.map(a=>`<option value="${a.id}">${a.title}</option>`).join('');
+  const arch = acts.filter(isArchived);
+  sel.innerHTML='<option value="">請選擇活動</option>'+liveActs().map(a=>`<option value="${a.id}">${a.title}</option>`).join('')
+    + (arch.length?`<optgroup label="已封存（查看已保存的回文）">${arch.map(a=>`<option value="${a.id}">［封存］${a.title}</option>`).join('')}</optgroup>`:'');
   document.getElementById('doc-sess').innerHTML='<option value="">全部場次</option>';
 }
 function updateDocSess(){
@@ -1441,7 +1585,7 @@ function updateDocSess(){
   const act=acts.find(a=>a.id===actId);
   const sel=document.getElementById('doc-sess');
   sel.innerHTML='<option value="">全部場次</option>';
-  if(act) act.dates.forEach(dt=>sel.innerHTML+=`<option value="${actId}||${dt.d}||${dt.t}">${dt.d} ${dt.t}</option>`);
+  if(act) act.dates.forEach(dt=>sel.innerHTML+=`<option value="${actId}||${dt.d}||${dt.t}">${dt.n?dt.n+'　':''}${dt.d} ${dt.t}</option>`);
   renderSavedDocs(act);
 }
 /* 判斷研習地區，回傳拒絕理由 */
@@ -1622,7 +1766,10 @@ async function finalizeSessions(act,sessFilter){
       await sbDel('regs',regQuery);
     }
 
+    const doneDates=previousDates.filter(dt=>!remainingDates.includes(dt));
+    act.done_dates=[...(act.done_dates||[]),...doneDates];
     act.dates=remainingDates;
+    if(!remainingDates.length){ act.archived=true; act.archived_at=new Date().toISOString(); }
     const res=await fetch(`${CFG.url}/rest/v1/acts?id=eq.${encodeURIComponent(act.id)}`,{
       method:'PATCH',
       headers:{...sbH(),'Prefer':'return=minimal'},
@@ -1634,9 +1781,11 @@ async function finalizeSessions(act,sessFilter){
     renderAdmActs();
     renderRegTable();
     updateDocSess();
-    return {hiddenCount,removedRegs:targetRegs.length};
+    return {hiddenCount,removedRegs:targetRegs.length,archived:!!act.archived};
   }catch(e){
     act.dates=previousDates;
+    delete act.archived; delete act.archived_at;
+    act.done_dates=(act.done_dates||[]).filter(dt=>!previousDates.includes(dt));
     try{ regs=await sbGet('regs'); }catch(_e){}
     renderPublic();
     renderAdmActs();
@@ -1697,17 +1846,32 @@ async function genDoc(scope){
     // 姓名去重後以頓號串接
     const nameList = [...new Set(list.map(r=>r.name))].join('、');
 
-    // 處理標題格式：把【編號】移到前面
-    const rawTitle = act.title||'○○研習';
-    const codeMatch = rawTitle.match(/【[^】]+】/);
-    const code = codeMatch ? codeMatch[0] : '';
-    const titleBody = rawTitle.replace(/【[^】]+】/g,'').trim();
-    const formattedTitle = code ? `${code}「${titleBody}」` : `「${titleBody}」`;
     const orgDisplay = getOrganizerDisplay(act.org);
-    doc=`擬：
-1. 本文為${orgDisplay}辦理${formattedTitle}研習實施計畫。
+    const multi = !sessFilter && act.dates.some(dt=>dt.n);
+    if(multi){
+      // 合併活動（同一份公文多場研習）：依研習列出前往人員
+      const courses=[...new Set(act.dates.map(dt=>dt.n||act.title))];
+      const byCourse=new Map();
+      for(const r of list){
+        const p=r.sess_key.split('||');
+        const c=sessTitle(act,p[1],p[2]);
+        if(!byCourse.has(c)) byCourse.set(c,new Set());
+        byCourse.get(c).add(r.name);
+      }
+      const goLines=[...byCourse].sort((x,y)=>courses.indexOf(x[0])-courses.indexOf(y[0])).map(([c,names])=>`由資源教室輔導人員${[...names].join('、')}前往參加${fmtTitle(c)}`).join('；');
+      const rest=courses.length>byCourse.size?'；其餘研習暫不派員參與':'';
+      doc=`擬：
+1. 本文為${orgDisplay}辦理${courses.map(fmtTitle).join('、')}等${courses.length}場研習實施計畫。
+2. ${goLines}${rest}。
+3. 文呈閱後存查。`;
+    } else {
+      // 處理標題格式：把【編號】移到前面
+      const rawTitle = sessFilter ? sessTitle(act,...sessFilter.split('||').slice(1,3)) : (act.title||'○○研習');
+      doc=`擬：
+1. 本文為${orgDisplay}辦理${fmtTitle(rawTitle)}研習實施計畫。
 2. 由資源教室輔導人員${nameList}前往參加。
 3. 文呈閱後存查。`;
+    }
     outTitle='回文公文草稿（有人參加）';
     badge=`共 ${[...new Set(list.map(r=>r.name))].length} 名報名者`;
 
@@ -1718,11 +1882,15 @@ async function genDoc(scope){
       ? act.dates.map(d=>d.d+' '+d.t).join('、')
       : '○○年○月○日';
 
-    const rawTitle2 = act.title||'○○研習';
-    const codeMatch2 = rawTitle2.match(/【[^】]+】/);
-    const code2 = codeMatch2 ? codeMatch2[0] : '';
-    const titleBody2 = rawTitle2.replace(/【[^】]+】/g,'').trim();
-    const formattedTitle2 = code2 ? `${code2}「${titleBody2}」` : `「${titleBody2}」`;
+    let formattedTitle2;
+    if(sessFilter){
+      formattedTitle2 = fmtTitle(sessTitle(act,...sessFilter.split('||').slice(1,3)));
+    } else if(act.dates.some(dt=>dt.n)){
+      const courses=[...new Set(act.dates.map(dt=>dt.n||act.title))];
+      formattedTitle2 = courses.map(fmtTitle).join('、')+`等${courses.length}場`;
+    } else {
+      formattedTitle2 = fmtTitle(act.title||'○○研習');
+    }
     const orgDisplay2 = getOrganizerDisplay(act.org);
     doc=`擬：
 1. 本文為${orgDisplay2}辦理${formattedTitle2}研習實施計畫。
@@ -1748,7 +1916,9 @@ async function genDoc(scope){
   }else if(finalized.hiddenCount===0&&finalized.removedRegs===0){
     toast('✓ 已確認公文保存成功；此場次先前已完成清除');
   }else{
-    toast(`✓ 公文已保存，已清除 ${finalized.hiddenCount} 個場次及 ${finalized.removedRegs} 筆報名`);
+    toast(finalized.archived
+      ? `✓ 公文已保存，活動已封存到後台（報名 ${finalized.removedRegs} 筆已存入參加記錄）`
+      : `✓ 公文已保存，已結案 ${finalized.hiddenCount} 個場次及 ${finalized.removedRegs} 筆報名`);
   }
 }
 function cpDoc(withMsg){
